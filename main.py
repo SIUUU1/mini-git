@@ -7,13 +7,15 @@
     2. 커밋 그래프          Commit, CommitGraph
     3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
     4. 역색인               InvertedIndex
-    5. 정렬 알고리즘         merge_sort
+    5. 정렬 알고리즘         merge_sort, insertion_sort, benchmark_sorts
     6. 파일 비교            diff_lines
     7. 저장소               Repository
     8. CLI                 tokenize, MiniGitCLI
 """
 
 import hashlib
+import random
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -267,6 +269,43 @@ def merge_sort(items: list, key) -> list:
     return merged
 
 
+def insertion_sort(items: list, key) -> list:
+    """삽입 정렬. merge_sort와 성능을 비교하기 위해 구현했다.
+
+    평균/최악 O(n^2), 이미 정렬된 입력은 O(n), 안정 정렬
+    """
+    result = list(items)
+    for i in range(1, len(result)):
+        current = result[i]
+        j = i - 1
+        while j >= 0 and key(result[j]) > key(current):
+            result[j + 1] = result[j]
+            j -= 1
+        result[j + 1] = current
+    return result
+
+
+def benchmark_sorts(sizes: tuple[int, ...] = (100, 500, 1000, 2000, 4000)) -> list[tuple]:
+    """같은 난수 입력으로 두 정렬의 실행 시간을 잰다.
+
+    반환값은 (입력 크기, 병합 정렬 ms, 삽입 정렬 ms) 목록이며, 3회 중 최솟값을 쓴다.
+    """
+    def measure(sort, data: list[int]) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            sort(data, key=lambda value: value)
+            best = min(best, time.perf_counter() - started)
+        return best * 1000
+
+    generator = random.Random(42)  # 실행할 때마다 같은 입력을 쓰도록 시드를 고정한다.
+    results = []
+    for size in sizes:
+        data = [generator.randrange(size * 10) for _ in range(size)]
+        results.append((size, measure(merge_sort, data), measure(insertion_sort, data)))
+    return results
+
+
 # ---------------------------------------------------------------------------
 # 6. 파일 비교
 # ---------------------------------------------------------------------------
@@ -441,6 +480,7 @@ class MiniGitCLI:
             "ancestors": (self.do_ancestors, "ANCESTORS <commit_hash>", True),
             "search": (self.do_search, "SEARCH <keyword> | SEARCH --author=<name>", True),
             "diff": (self.do_diff, "DIFF <file1> <file2>", False),
+            "benchmark": (self.do_benchmark, "BENCHMARK", False),
             "help": (self.do_help, "HELP", False),
         }
 
@@ -599,6 +639,13 @@ class MiniGitCLI:
         summary = (f"{signs.count('+')} added, {signs.count('-')} deleted, "
                    f"{signs.count(' ')} common")
         return "\n".join([*(f"{sign} {line}" for sign, line in result), summary])
+
+    def do_benchmark(self, args: list[str]) -> str:
+        self.expect_args(args, 0)
+        lines = [f"{'size':>6} {'merge sort':>14} {'insertion sort':>16}"]
+        for size, merge_ms, insertion_ms in benchmark_sorts():
+            lines.append(f"{size:>6} {merge_ms:>11.2f} ms {insertion_ms:>13.2f} ms")
+        return "\n".join(lines)
 
     def do_help(self, args: list[str]) -> str:
         self.expect_args(args, 0)
