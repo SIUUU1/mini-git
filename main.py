@@ -9,12 +9,18 @@
     4. 역색인               InvertedIndex
     5. 정렬 알고리즘         merge_sort
     7. 저장소               Repository
+    8. CLI                 tokenize, MiniGitCLI
 """
 
 import hashlib
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+
+try:
+    import readline  # noqa: F401  (방향키, 한글 입력 시 백스페이스가 정상 동작하도록 함)
+except ImportError:
+    pass  # Windows에는 readline이 없지만 없어도 실행에는 문제가 없다.
 
 
 # ---------------------------------------------------------------------------
@@ -323,3 +329,204 @@ class Repository:
         self.index.add(commit)
         self.branches[self.current_branch] = commit.hash
         return commit
+
+
+# ---------------------------------------------------------------------------
+# 8. CLI
+# ---------------------------------------------------------------------------
+
+def tokenize(line: str) -> list[str]:
+    """입력 한 줄을 공백 기준으로 나누되, 따옴표 안의 공백은 유지한다.
+
+    따옴표는 인자의 맨 앞이나 '=' 바로 뒤에서만 여는 따옴표로 본다.
+    그래서 --author="Alice Kim"은 묶이고, don't의 '는 글자로 남는다.
+    """
+    tokens = []
+    current = ""
+    in_token = False
+    quote = None
+
+    for char in line:
+        if quote:
+            if char == quote:
+                quote = None
+            else:
+                current += char
+        elif char in "\"'" and (not in_token or current.endswith("=")):
+            quote = char
+            in_token = True
+        elif char.isspace():
+            if in_token:
+                tokens.append(current)
+                current = ""
+                in_token = False
+        else:
+            current += char
+            in_token = True
+
+    if quote:  # 따옴표를 닫지 않은 입력
+        raise InvalidArgs()
+    if in_token:
+        tokens.append(current)
+    return tokens
+
+
+class MiniGitCLI:
+    """명령을 해석해 Repository를 호출하고, 결과를 문자열로 만든다."""
+
+    def __init__(self):
+        self.repo: Repository | None = None
+        # 명령어 -> (처리 함수, 사용법, 저장소 필요 여부)
+        self.commands = {
+            "init": (self.do_init, "INIT <user_name>", False),
+            "user": (self.do_user, "USER <user_name>", True),
+            "branch": (self.do_branch, "BRANCH <branch_name>", True),
+            "switch": (self.do_switch, "SWITCH <branch_name>", True),
+            "commit": (self.do_commit, "COMMIT <message>", True),
+            "log": (self.do_log, "LOG [--sort-by=date|author]", True),
+            "path": (self.do_path, "PATH <commit1> <commit2>", True),
+            "ancestors": (self.do_ancestors, "ANCESTORS <commit_hash>", True),
+            "search": (self.do_search, "SEARCH <keyword> | SEARCH --author=<name>", True),
+            "help": (self.do_help, "HELP", False),
+        }
+
+    def run(self) -> None:
+        """REPL: 입력 -> 해석 -> 실행 -> 출력을 exit/quit까지 반복한다."""
+        print("Mini Git - type 'help' for commands, 'exit' to quit.")
+        while True:
+            try:
+                line = input("mini-git> ").strip()
+            except (EOFError, KeyboardInterrupt):  # Ctrl+D, Ctrl+C
+                print()
+                break
+            if line.lower() in ("exit", "quit"):
+                break
+            if line:
+                print(self.execute(line))
+        print("Bye.")
+
+    def execute(self, line: str) -> str:
+        """명령 한 줄을 실행하고 출력할 문자열을 반환한다."""
+        usage = None
+        try:
+            name, *args = tokenize(line)
+            if name.lower() not in self.commands:
+                raise MiniGitError(f"Unknown command: {name}")
+            handler, usage, needs_repo = self.commands[name.lower()]
+            if needs_repo and self.repo is None:
+                raise MiniGitError("Not initialized: run INIT <user_name> first")
+            return handler(args)
+        except InvalidArgs as error:
+            return f"{error}\nUsage: {usage}" if usage else str(error)
+        except MiniGitError as error:
+            return str(error)
+
+    # --- 인자 검사와 출력 형식 -------------------------------------------------
+
+    @staticmethod
+    def expect_args(args: list[str], count: int) -> list[str]:
+        """인자 개수가 맞고 빈 문자열이 없는지 확인한다."""
+        if len(args) != count or any(not arg.strip() for arg in args):
+            raise InvalidArgs()
+        return args
+
+    @staticmethod
+    def parse_option(arg: str, expected_name: str) -> str:
+        """'--name=value'에서 value를 꺼낸다. 이름이 다르거나 값이 없으면 오류."""
+        name, _, value = arg.partition("=")
+        if name.lower() != expected_name or not value.strip():
+            raise InvalidArgs()
+        return value
+
+    @staticmethod
+    def format_log(commits: list[Commit]) -> str:
+        """LOG 출력 형식."""
+        if not commits:
+            return "No commits yet"
+        lines = []
+        for commit in commits:
+            timestamp = commit.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+            lines.append(f"commit {commit.hash} ({commit.author}, {timestamp}) [{commit.branch}]")
+            lines.append(f"    {commit.message}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def format_list(commits: list[Commit], noun: str) -> str:
+        """SEARCH, ANCESTORS 출력 형식."""
+        if not commits:
+            return f"No {noun}s found"
+        header = f"Found {len(commits)} {noun}{'s' if len(commits) > 1 else ''}:"
+        return "\n".join([header, *(f"- {c.hash}: {c.message}" for c in commits)])
+
+    # --- 명령 처리 -----------------------------------------------------------
+
+    def do_init(self, args: list[str]) -> str:
+        [user] = self.expect_args(args, 1)
+        discarded = len(self.repo.graph.commits) if self.repo else 0
+        self.repo = Repository(user)
+        lines = ["Initialized repository."]
+        if discarded:
+            lines.append(f"Previous commits discarded: {discarded}")
+        lines += [f"Current branch: {self.repo.current_branch}", f"Current user: {user}"]
+        return "\n".join(lines)
+
+    def do_user(self, args: list[str]) -> str:
+        [user] = self.expect_args(args, 1)
+        self.repo.user = user
+        return f"Current user: {user}"
+
+    def do_branch(self, args: list[str]) -> str:
+        [name] = self.expect_args(args, 1)
+        if name.startswith("-") or len(name.split()) != 1:  # 실제 Git처럼 공백은 허용하지 않는다.
+            raise InvalidArgs()
+        self.repo.create_branch(name)
+        return f"Created branch: {name}"
+
+    def do_switch(self, args: list[str]) -> str:
+        [name] = self.expect_args(args, 1)
+        self.repo.switch(name)
+        return f"Switched to branch: {name}"
+
+    def do_commit(self, args: list[str]) -> str:
+        [message] = self.expect_args(args, 1)
+        commit = self.repo.commit(message)
+        return f"[{commit.branch} {commit.hash}] {commit.message}"
+
+    def do_log(self, args: list[str]) -> str:
+        if not args:
+            return self.format_log(self.repo.log())
+        [option] = self.expect_args(args, 1)
+        sort_by = self.parse_option(option, "--sort-by").lower()
+        if sort_by not in ("date", "author"):
+            raise InvalidArgs()
+        return self.format_log(self.repo.log(sort_by))
+
+    def do_path(self, args: list[str]) -> str:
+        start, goal = self.expect_args(args, 2)
+        self.repo.graph.get(start)
+        self.repo.graph.get(goal)
+        path = shortest_path(self.repo.graph, start, goal)
+        return f"Path: {' -> '.join(path)}" if path else "No path"
+
+    def do_ancestors(self, args: list[str]) -> str:
+        [commit_hash] = self.expect_args(args, 1)
+        self.repo.graph.get(commit_hash)
+        ancestors = find_ancestors(self.repo.graph, commit_hash)
+        return self.format_list(self.repo.get_commits(ancestors), "ancestor")
+
+    def do_search(self, args: list[str]) -> str:
+        [query] = self.expect_args(args, 1)
+        if query.startswith("--"):
+            hashes = self.repo.index.search_author(self.parse_option(query, "--author"))
+        else:
+            hashes = self.repo.index.search_keyword(query, self.repo.graph)
+        return self.format_list(self.repo.get_commits(hashes), "commit")
+
+    def do_help(self, args: list[str]) -> str:
+        self.expect_args(args, 0)
+        usages = [usage for _, usage, _ in self.commands.values()]
+        return "\n".join(["Commands:", *(f"  {usage}" for usage in [*usages, "EXIT | QUIT"])])
+
+
+if __name__ == "__main__":
+    MiniGitCLI().run()
