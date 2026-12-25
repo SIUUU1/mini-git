@@ -304,6 +304,20 @@ class Repository:
         """현재 HEAD를 부모로 하는 커밋을 만든다. 첫 커밋은 부모가 없다."""
         return self._create_commit(message, (self.head,) if self.head else ())
 
+    def merge(self, name: str) -> Commit | None:
+        """현재 HEAD와 대상 브랜치의 HEAD를 부모로 하는 커밋을 만든다.
+
+        대상 커밋이 이미 현재 이력에 들어 있으면 합칠 것이 없으므로 None을 반환한다.
+        """
+        self._require_branch(name)
+        target = self.branches[name]
+        if self.head is None or target is None:
+            raise MiniGitError("Cannot merge: branch has no commits")
+        if target == self.head or target in find_ancestors(self.graph, self.head):
+            return None
+        return self._create_commit(
+            f"Merge branch '{name}' into {self.current_branch}", (self.head, target))
+
     def log(self, sort_by: str | None = None) -> list[Commit]:
         """모든 커밋을 위상 정렬 순서, 또는 지정한 기준으로 정렬해 반환한다."""
         if sort_by is None:
@@ -383,6 +397,7 @@ class MiniGitCLI:
             "branch": (self.do_branch, "BRANCH <branch_name>", True),
             "switch": (self.do_switch, "SWITCH <branch_name>", True),
             "commit": (self.do_commit, "COMMIT <message>", True),
+            "merge": (self.do_merge, "MERGE <branch_name>", True),
             "log": (self.do_log, "LOG [--sort-by=date|author]", True),
             "path": (self.do_path, "PATH <commit1> <commit2>", True),
             "ancestors": (self.do_ancestors, "ANCESTORS <commit_hash>", True),
@@ -440,13 +455,15 @@ class MiniGitCLI:
 
     @staticmethod
     def format_log(commits: list[Commit]) -> str:
-        """LOG 출력 형식."""
+        """LOG 출력 형식. 병합 커밋은 두 부모도 함께 보여 준다."""
         if not commits:
             return "No commits yet"
         lines = []
         for commit in commits:
             timestamp = commit.timestamp.strftime("%Y-%m-%d %H:%M:%S")
             lines.append(f"commit {commit.hash} ({commit.author}, {timestamp}) [{commit.branch}]")
+            if len(commit.parents) > 1:
+                lines.append(f"    Merge: {' '.join(commit.parents)}")
             lines.append(f"    {commit.message}")
         return "\n".join(lines)
 
@@ -490,6 +507,13 @@ class MiniGitCLI:
     def do_commit(self, args: list[str]) -> str:
         [message] = self.expect_args(args, 1)
         commit = self.repo.commit(message)
+        return f"[{commit.branch} {commit.hash}] {commit.message}"
+
+    def do_merge(self, args: list[str]) -> str:
+        [name] = self.expect_args(args, 1)
+        commit = self.repo.merge(name)
+        if commit is None:
+            return "Already up to date"
         return f"[{commit.branch} {commit.hash}] {commit.message}"
 
     def do_log(self, args: list[str]) -> str:
