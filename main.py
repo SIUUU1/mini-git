@@ -6,6 +6,7 @@
     1. 오류 정의
     2. 커밋 그래프          Commit, CommitGraph
     3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
+    4. 역색인               InvertedIndex
 """
 
 import hashlib
@@ -178,3 +179,49 @@ def find_ancestors(graph: CommitGraph, commit_hash: str) -> list[str]:
                 ancestors.append(parent)
                 queue.append(parent)
     return ancestors
+
+
+# ---------------------------------------------------------------------------
+# 4. 역색인
+# ---------------------------------------------------------------------------
+
+class InvertedIndex:
+    """'단어 -> 커밋 목록', '작성자 -> 커밋 목록'을 미리 만들어 두는 색인."""
+
+    def __init__(self):
+        self.by_keyword: dict[str, list[str]] = {}
+        self.by_author: dict[str, list[str]] = {}
+
+    @staticmethod
+    def extract_keywords(text: str) -> list[str]:
+        """소문자로 바꾸고 공백 기준으로 나눈다."""
+        return text.lower().split()
+
+    def add(self, commit: Commit) -> None:
+        """커밋 하나를 색인에 추가한다. 커밋을 만들 때마다 호출한다."""
+        # set으로 중복을 없애, 한 메시지에 같은 단어가 두 번 나와도 한 번만 등록한다.
+        for keyword in set(self.extract_keywords(commit.message)):
+            self.by_keyword.setdefault(keyword, []).append(commit.hash)
+        self.by_author.setdefault(commit.author, []).append(commit.hash)
+
+    def search_keyword(self, query: str, graph: CommitGraph) -> list[str]:
+        """검색어가 단어 단위로 포함된 커밋을 찾는다.
+
+        한 단어라면 색인 조회 한 번으로 끝난다. 여러 단어라면 그중 가장 적게
+        등장한 단어의 목록만 후보로 가져와, 단어들이 이어서 나오는지 확인한다.
+        """
+        words = self.extract_keywords(query)
+        posting_lists = [self.by_keyword.get(word, []) for word in words]
+        candidates = min(posting_lists, key=len)
+        if len(words) == 1:
+            return list(candidates)
+
+        phrase = f" {' '.join(words)} "
+        return [
+            h for h in candidates
+            if phrase in f" {' '.join(self.extract_keywords(graph.commits[h].message))} "
+        ]
+
+    def search_author(self, author: str) -> list[str]:
+        """작성자 이름이 정확히 일치하는 커밋을 찾는다."""
+        return list(self.by_author.get(author, []))
