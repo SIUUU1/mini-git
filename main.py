@@ -8,6 +8,7 @@
     3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
     4. 역색인               InvertedIndex
     5. 정렬 알고리즘         merge_sort
+    7. 저장소               Repository
 """
 
 import hashlib
@@ -257,3 +258,68 @@ def merge_sort(items: list, key) -> list:
     merged.extend(left[i:])
     merged.extend(right[j:])
     return merged
+
+
+# ---------------------------------------------------------------------------
+# 7. 저장소
+# ---------------------------------------------------------------------------
+
+class Repository:
+    """그래프, 역색인, 브랜치, HEAD를 묶어 Git의 동작을 제공한다.
+
+    브랜치는 '커밋 hash를 가리키는 이름'이고, HEAD는 '현재 브랜치'를 가리킨다.
+    아직 커밋이 없는 브랜치는 None을 가리킨다.
+    """
+
+    def __init__(self, user: str):
+        self.user = user
+        self.graph = CommitGraph()
+        self.index = InvertedIndex()
+        self.branches: dict[str, str | None] = {"main": None}
+        self.current_branch = "main"
+
+    @property
+    def head(self) -> str | None:
+        """현재 브랜치가 가리키는 커밋 hash."""
+        return self.branches[self.current_branch]
+
+    def create_branch(self, name: str) -> None:
+        """현재 커밋을 가리키는 새 브랜치를 만든다. 커밋은 복사하지 않는다."""
+        if name in self.branches:
+            raise MiniGitError(f"Branch already exists: {name}")
+        self.branches[name] = self.head
+
+    def switch(self, name: str) -> None:
+        """HEAD를 지정한 브랜치로 옮긴다."""
+        self._require_branch(name)
+        self.current_branch = name
+
+    def commit(self, message: str) -> Commit:
+        """현재 HEAD를 부모로 하는 커밋을 만든다. 첫 커밋은 부모가 없다."""
+        return self._create_commit(message, (self.head,) if self.head else ())
+
+    def log(self, sort_by: str | None = None) -> list[Commit]:
+        """모든 커밋을 위상 정렬 순서, 또는 지정한 기준으로 정렬해 반환한다."""
+        if sort_by is None:
+            return self.get_commits(topological_order(self.graph))
+        sort_keys = {
+            "date": lambda commit: commit.timestamp,
+            "author": lambda commit: (commit.author.lower(), commit.author),
+        }
+        # 입력이 생성 순서이고 병합 정렬이 안정적이므로, 값이 같으면 생성 순서가 유지된다.
+        return merge_sort(list(self.graph.commits.values()), key=sort_keys[sort_by])
+
+    def get_commits(self, hashes: list[str]) -> list[Commit]:
+        """hash 목록을 커밋 목록으로 바꾼다."""
+        return [self.graph.commits[h] for h in hashes]
+
+    def _require_branch(self, name: str) -> None:
+        if name not in self.branches:
+            raise MiniGitError(f"Unknown branch: {name}")
+
+    def _create_commit(self, message: str, parents: tuple[str, ...]) -> Commit:
+        """그래프에 추가하고, 색인을 갱신하고, 현재 브랜치를 새 커밋으로 옮긴다."""
+        commit = self.graph.add(message, self.user, parents, self.current_branch)
+        self.index.add(commit)
+        self.branches[self.current_branch] = commit.hash
+        return commit
