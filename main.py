@@ -5,7 +5,7 @@
 파일 구성
     1. 오류 정의
     2. 커밋 그래프          Commit, CommitGraph
-    3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
+    3. 그래프 탐색 알고리즘  bfs, topological_order, shortest_path, find_ancestors
     4. 역색인               InvertedIndex
     5. 정렬 알고리즘         merge_sort, insertion_sort, benchmark_sorts
     6. 파일 비교            diff_lines
@@ -17,6 +17,7 @@ import hashlib
 import random
 import time
 from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -120,24 +121,41 @@ class CommitGraph:
 # 3. 그래프 탐색 알고리즘
 # ---------------------------------------------------------------------------
 
+def bfs(starts: Iterable[str],
+        expand: Callable[[str], Iterable[str]]) -> Iterator[tuple[str, int]]:
+    """LOG, PATH, ANCESTORS가 함께 쓰는 너비 우선 탐색. (hash, 거리)를 가까운 순서로 낸다.
+
+    큐와 방문 기록은 여기서 관리하고, 다음에 갈 커밋은 expand 함수가 정한다.
+    같은 커밋은 한 번만 나온다. 제너레이터이므로 호출한 쪽에서 중간에 멈출 수 있다.
+    """
+    distance = dict.fromkeys(starts, 0)  # 방문 기록을 겸한다.
+    queue = deque(distance)
+    while queue:
+        current = queue.popleft()
+        yield current, distance[current]
+        for neighbor in expand(current):
+            if neighbor not in distance:
+                distance[neighbor] = distance[current] + 1
+                queue.append(neighbor)
+
+
 def topological_order(graph: CommitGraph) -> list[str]:
     """부모가 항상 자식보다 먼저 나오는 순서를 구한다 (Kahn 알고리즘).
 
-    아직 출력하지 않은 부모의 수를 세어 두고, 그 수가 0이 된 커밋만 꺼낸다.
+    아직 출력하지 않은 부모의 수를 세어 두고, 그 수가 0이 된 커밋으로만 이동한다.
     시간복잡도 O(V + E)
     """
     remaining_parents = {h: len(c.parents) for h, c in graph.commits.items()}
-    ready = deque(h for h, count in remaining_parents.items() if count == 0)
-    order = []
 
-    while ready:
-        current = ready.popleft()
-        order.append(current)
+    def ready_children(current: str) -> Iterator[str]:
+        """current를 출력한 뒤, 부모가 모두 출력된 자식만 낸다."""
         for child in graph.children[current]:
             remaining_parents[child] -= 1
             if remaining_parents[child] == 0:
-                ready.append(child)
-    return order
+                yield child
+
+    roots = [h for h, count in remaining_parents.items() if count == 0]
+    return [h for h, _ in bfs(roots, ready_children)]
 
 
 def shortest_path(graph: CommitGraph, start: str, goal: str) -> list[str] | None:
@@ -150,14 +168,11 @@ def shortest_path(graph: CommitGraph, start: str, goal: str) -> list[str] | None
     'hash1->hash2->...' 문자열도 사전순으로 가장 작다.
     시간복잡도 O(V + E)
     """
-    distance = {goal: 0}
-    queue = deque([goal])
-    while queue and start not in distance:
-        current = queue.popleft()
-        for neighbor in graph.neighbors(current):
-            if neighbor not in distance:
-                distance[neighbor] = distance[current] + 1
-                queue.append(neighbor)
+    distance = {}
+    for commit_hash, steps in bfs([goal], graph.neighbors):
+        distance[commit_hash] = steps
+        if commit_hash == start:
+            break  # start보다 가까운 커밋의 거리는 이미 모두 구했다.
 
     if start not in distance:
         return None
@@ -175,21 +190,12 @@ def shortest_path(graph: CommitGraph, start: str, goal: str) -> list[str] | None
 def find_ancestors(graph: CommitGraph, commit_hash: str) -> list[str]:
     """부모 방향으로 도달할 수 있는 모든 커밋을 가까운 순서로 구한다 (BFS).
 
-    visited로 방문 여부를 기록하므로, merge 때문에 같은 조상에 여러 길로
-    도달하더라도 한 번만 담긴다. 시작 커밋 자신은 포함하지 않는다.
+    merge 때문에 같은 조상에 여러 길로 도달하더라도 bfs가 방문 여부를 기록하므로
+    한 번만 담긴다. 시작 커밋 자신은 포함하지 않는다.
     시간복잡도 O(V + E)
     """
-    visited = {commit_hash}
-    queue = deque([commit_hash])
-    ancestors = []
-
-    while queue:
-        for parent in graph.commits[queue.popleft()].parents:
-            if parent not in visited:
-                visited.add(parent)
-                ancestors.append(parent)
-                queue.append(parent)
-    return ancestors
+    reachable = bfs([commit_hash], lambda current: graph.commits[current].parents)
+    return [h for h, _ in reachable if h != commit_hash]
 
 
 # ---------------------------------------------------------------------------
