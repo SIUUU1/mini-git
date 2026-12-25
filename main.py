@@ -7,6 +7,7 @@
     2. 커밋 그래프          Commit, CommitGraph
     3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
     4. 역색인               InvertedIndex
+    5. 정렬 알고리즘         merge_sort
 """
 
 import hashlib
@@ -225,3 +226,34 @@ class InvertedIndex:
     def search_author(self, author: str) -> list[str]:
         """작성자 이름이 정확히 일치하는 커밋을 찾는다."""
         return list(self.by_author.get(author, []))
+
+
+# ---------------------------------------------------------------------------
+# 5. 정렬 알고리즘 (sorted, list.sort 미사용)
+# ---------------------------------------------------------------------------
+
+def merge_sort(items: list, key) -> list:
+    """병합 정렬. key 함수를 바꾸면 정렬 기준이 바뀐다.
+
+    평균/최악 O(n log n), 추가 메모리 O(n), 안정 정렬
+    """
+    if len(items) <= 1:
+        return list(items)
+
+    middle = len(items) // 2
+    left = merge_sort(items[:middle], key)
+    right = merge_sort(items[middle:], key)
+
+    merged = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        # 값이 같으면(<=) 왼쪽을 먼저 넣어 원래 순서를 지킨다. 안정 정렬이 되는 이유다.
+        if key(left[i]) <= key(right[j]):
+            merged.append(left[i])
+            i += 1
+        else:
+            merged.append(right[j])
+            j += 1
+    merged.extend(left[i:])
+    merged.extend(right[j:])
+    return merged
