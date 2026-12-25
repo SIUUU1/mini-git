@@ -5,9 +5,11 @@
 파일 구성
     1. 오류 정의
     2. 커밋 그래프          Commit, CommitGraph
+    3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
 """
 
 import hashlib
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -100,3 +102,79 @@ class CommitGraph:
             if commit_hash not in self.commits:
                 return commit_hash
             nonce += 1
+
+
+# ---------------------------------------------------------------------------
+# 3. 그래프 탐색 알고리즘
+# ---------------------------------------------------------------------------
+
+def topological_order(graph: CommitGraph) -> list[str]:
+    """부모가 항상 자식보다 먼저 나오는 순서를 구한다 (Kahn 알고리즘).
+
+    아직 출력하지 않은 부모의 수를 세어 두고, 그 수가 0이 된 커밋만 꺼낸다.
+    시간복잡도 O(V + E)
+    """
+    remaining_parents = {h: len(c.parents) for h, c in graph.commits.items()}
+    ready = deque(h for h, count in remaining_parents.items() if count == 0)
+    order = []
+
+    while ready:
+        current = ready.popleft()
+        order.append(current)
+        for child in graph.children[current]:
+            remaining_parents[child] -= 1
+            if remaining_parents[child] == 0:
+                ready.append(child)
+    return order
+
+
+def shortest_path(graph: CommitGraph, start: str, goal: str) -> list[str] | None:
+    """무방향 그래프로 보았을 때의 최단 경로를 구한다. 없으면 None.
+
+    1단계: goal에서 BFS를 시작해 각 커밋에서 goal까지의 거리를 구한다.
+    2단계: start에서 출발해 '거리가 1 줄어드는 이웃' 중 hash가 가장 작은 쪽으로 간다.
+
+    hash 길이가 모두 같으므로, 앞에서부터 매번 가장 작은 hash를 고르면
+    'hash1->hash2->...' 문자열도 사전순으로 가장 작다.
+    시간복잡도 O(V + E)
+    """
+    distance = {goal: 0}
+    queue = deque([goal])
+    while queue and start not in distance:
+        current = queue.popleft()
+        for neighbor in graph.neighbors(current):
+            if neighbor not in distance:
+                distance[neighbor] = distance[current] + 1
+                queue.append(neighbor)
+
+    if start not in distance:
+        return None
+
+    path = [start]
+    while path[-1] != goal:
+        current = path[-1]
+        path.append(min(
+            neighbor for neighbor in graph.neighbors(current)
+            if distance.get(neighbor) == distance[current] - 1
+        ))
+    return path
+
+
+def find_ancestors(graph: CommitGraph, commit_hash: str) -> list[str]:
+    """부모 방향으로 도달할 수 있는 모든 커밋을 가까운 순서로 구한다 (BFS).
+
+    visited로 방문 여부를 기록하므로, merge 때문에 같은 조상에 여러 길로
+    도달하더라도 한 번만 담긴다. 시작 커밋 자신은 포함하지 않는다.
+    시간복잡도 O(V + E)
+    """
+    visited = {commit_hash}
+    queue = deque([commit_hash])
+    ancestors = []
+
+    while queue:
+        for parent in graph.commits[queue.popleft()].parents:
+            if parent not in visited:
+                visited.add(parent)
+                ancestors.append(parent)
+                queue.append(parent)
+    return ancestors
