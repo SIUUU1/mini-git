@@ -8,6 +8,7 @@
     3. 그래프 탐색 알고리즘  topological_order, shortest_path, find_ancestors
     4. 역색인               InvertedIndex
     5. 정렬 알고리즘         merge_sort
+    6. 파일 비교            diff_lines
     7. 저장소               Repository
     8. CLI                 tokenize, MiniGitCLI
 """
@@ -267,6 +268,43 @@ def merge_sort(items: list, key) -> list:
 
 
 # ---------------------------------------------------------------------------
+# 6. 파일 비교
+# ---------------------------------------------------------------------------
+
+def diff_lines(old: list[str], new: list[str]) -> list[tuple[str, str]]:
+    """두 줄 목록을 비교해 (기호, 줄) 목록을 만든다. 기호는 '+', '-', ' '(공통).
+
+    최장 공통 부분 수열(LCS)을 동적 계획법으로 구해, LCS에 속한 줄은 공통으로,
+    나머지는 삭제 또는 추가로 표시한다. 시간/공간복잡도 O(n * m)
+    """
+    # lcs[i][j] = old[i:]와 new[j:]의 LCS 길이
+    lcs = [[0] * (len(new) + 1) for _ in range(len(old) + 1)]
+    for i in range(len(old) - 1, -1, -1):
+        for j in range(len(new) - 1, -1, -1):
+            if old[i] == new[j]:
+                lcs[i][j] = lcs[i + 1][j + 1] + 1
+            else:
+                lcs[i][j] = max(lcs[i + 1][j], lcs[i][j + 1])
+
+    result = []
+    i = j = 0
+    while i < len(old) and j < len(new):
+        if old[i] == new[j]:
+            result.append((" ", old[i]))
+            i += 1
+            j += 1
+        elif lcs[i + 1][j] >= lcs[i][j + 1]:
+            result.append(("-", old[i]))
+            i += 1
+        else:
+            result.append(("+", new[j]))
+            j += 1
+    result.extend(("-", line) for line in old[i:])
+    result.extend(("+", line) for line in new[j:])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 7. 저장소
 # ---------------------------------------------------------------------------
 
@@ -402,6 +440,7 @@ class MiniGitCLI:
             "path": (self.do_path, "PATH <commit1> <commit2>", True),
             "ancestors": (self.do_ancestors, "ANCESTORS <commit_hash>", True),
             "search": (self.do_search, "SEARCH <keyword> | SEARCH --author=<name>", True),
+            "diff": (self.do_diff, "DIFF <file1> <file2>", False),
             "help": (self.do_help, "HELP", False),
         }
 
@@ -545,6 +584,21 @@ class MiniGitCLI:
         else:
             hashes = self.repo.index.search_keyword(query, self.repo.graph)
         return self.format_list(self.repo.get_commits(hashes), "commit")
+
+    def do_diff(self, args: list[str]) -> str:
+        contents = []
+        for path in self.expect_args(args, 2):
+            try:
+                with open(path, encoding="utf-8-sig") as file:
+                    contents.append(file.read().splitlines())
+            except (OSError, ValueError):  # 파일이 없거나 UTF-8 텍스트가 아닌 경우
+                raise MiniGitError(f"Cannot read file: {path}") from None
+
+        result = diff_lines(*contents)
+        signs = [sign for sign, _ in result]
+        summary = (f"{signs.count('+')} added, {signs.count('-')} deleted, "
+                   f"{signs.count(' ')} common")
+        return "\n".join([*(f"{sign} {line}" for sign, line in result), summary])
 
     def do_help(self, args: list[str]) -> str:
         self.expect_args(args, 0)
